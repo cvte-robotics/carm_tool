@@ -23,10 +23,13 @@ void carm_gripper::gripper_inverse(const double &gap, const double &force,
   double a2 = compute_angle(gripper_radius_, l, gripper_link_);
   angle = a1 + a2 - bias_theta_;
 
-  // 根据目标力和真实角度，计算力矩
-  double theta = actual_theta + bias_theta_;
-  tau = force / std::cos(M_PI_2 - theta);
-  tau *= gripper_radius_;
+  // 根据目标力和真实角度，用雅可比计算力矩
+  // J = d(gap)/dθ
+  const double theta = actual_theta + bias_theta_;
+  const double B = std::sin(theta) * gripper_radius_ - slider_offset_;
+  const double C = std::sqrt(gripper_link_ * gripper_link_ - B * B);
+  const double J = -2.0 * gripper_radius_ * (std::sin(theta) + B * std::cos(theta) / C);
+  tau = -force * J;
 }
 
 void carm_gripper::gripper_forward(const double &angle, const double &tau,
@@ -35,14 +38,14 @@ void carm_gripper::gripper_forward(const double &angle, const double &tau,
   double theta = angle + bias_theta_; // actual theta
   double sinR = std::sin(theta) * gripper_radius_;
   sinR -= slider_offset_;
-  double hd = std::sqrt(gripper_link_ * gripper_link_ - sinR * sinR) +
-              std::cos(theta) * gripper_radius_;
+  double cosR = std::sqrt(gripper_link_ * gripper_link_ - sinR * sinR);
+  double hd = cosR + std::cos(theta) * gripper_radius_;
   double d = 2.0 * hd;
   gap = d + bias_distance_;
 
-  // 根据当前角度和力矩，计算实际力矩
-  force = tau / gripper_radius_;
-  force *= std::cos(M_PI_2 - theta);
+  // 根据当前角度和力矩，用雅可比计算实际夹持力：F = -τ/J
+  const double J = -2.0 * gripper_radius_ * (std::sin(theta) + sinR * std::cos(theta) / cosR);
+  force = -tau / J;
 }
 
 bool carm_gripper::gripper_mark_zero(const double &actual_theta) {

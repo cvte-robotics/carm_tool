@@ -1,19 +1,47 @@
 {
+    // 单边鳄式夹爪
+    "crocodile_kinematics": {
+        "bias_distance": -0.002710350036621012,
+        "bias_theta": -1.533,
+        "gear_radius": -0.5,
+        "global_limit": [
+            0,
+            1.533
+        ],
+        "pos_lower": 0,
+        "pos_upper": 1.5302896499633791
+    },
+    // 单边鳄式夹爪
+    "dual_crocodile_kinematics": {
+        "bias_distance": -0.0060905090332030731,
+        "bias_theta": -0.8833,
+        "close_backlash_extra_ratio": 0.05,
+        "close_backlash_threshold_ratio": 0.02,
+        "gear_radius": -1,
+        "global_limit": [
+            0,
+            1.7665999999999999
+        ],
+        "pos_lower": 0,
+        "pos_upper": 1.7605094909667969
+    },
+    // 圆轨夹爪
     "gripper_kinematics": {
-        "bias_distance": -0.023,
-        "bias_theta": 0.501084,
+        "bias_distance": -0.026680420067519136,
+        "bias_theta": 0.65519659,
         "global_limit": [
             0,
             0.099
         ],
         "gripper_link": 0.032,
-        "gripper_radius": 0.022,
+        "gripper_radius": 0.0212,
         "pos_lower": 0,
-        "pos_upper": 0.077,
+        "pos_upper": 0.072319579932480865,
         "slider_offset": 0
     },
+    // 省力主臂夹爪
     "handle_kinematics": {
-        "bias_distance": -0.035,
+        "bias_distance": -0.035732980832522271,
         "bias_theta": 0.8084365,
         "global_limit": [
             0,
@@ -22,7 +50,19 @@
         "gripper_link": 0.02289,
         "gripper_radius": 0.035,
         "pos_lower": 0,
-        "pos_upper": 0.056,
+        "pos_upper": 0.055267019167477727,
         "slider_offset": 0.017
+    },
+    // 齿轮齿条（包括单导轨+双导轨）
+    "rack_pinion_kinematics": {
+        "bias_distance": -0.00077433574183960322,
+        "bias_theta": 4.990273,
+        "gear_radius": 0.00995,
+        "global_limit": [
+            0,
+            0.10030774869950256
+        ],
+        "pos_lower": 0,
+        "pos_upper": 0.099533412957662951
     }
 }
