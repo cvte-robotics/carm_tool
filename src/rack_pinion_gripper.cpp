@@ -6,30 +6,36 @@
 #include <typeinfo>
 #include <unistd.h>
 
+double carm_rack_pinion_gripper::jacobian() const {
+  return 2.0 * gear_radius_;
+}
+
 void carm_rack_pinion_gripper::gripper_inverse(const double &gap,
                                                const double &force,
                                                double &angle, double &tau) {
-  // 根据目标开口距离，计算目标电机角度
-  angle = (gap - bias_distance_) / (2 * gear_radius_) - bias_theta_;
+  const double J = jacobian();
+  // 根据目标开口距离，计算目标电机角度，并叠加闭合预压
+  angle = applyCloseOvertravel(gap, (gap - bias_distance_) / J - bias_theta_, J);
 
   // 根据目标夹持力，计算目标电机力矩
-  tau = force * (2 * gear_radius_);
+  tau = force * J;
 }
 
 void carm_rack_pinion_gripper::gripper_forward(const double &angle,
                                                const double &tau, double &gap,
                                                double &force) {
+  const double J = jacobian();
   // 根据当前电机角度，计算当前开口距离
-  gap = (angle + bias_theta_) * (2 * gear_radius_) + bias_distance_;
+  gap = (angle + bias_theta_) * J + bias_distance_;
 
   // 根据当前电机力矩，计算实际夹持力
-  force = tau / (2 * gear_radius_);
+  force = tau / J;
 }
 
 bool carm_rack_pinion_gripper::gripper_mark_zero(const double &actual_theta) {
   // 将当前电机角度对应的开口距离标定为闭合零位。
-  const double current_gap =
-      (actual_theta + bias_theta_) * (2 * gear_radius_) + bias_distance_;
+  const double J = jacobian();
+  const double current_gap = (actual_theta + bias_theta_) * J + bias_distance_;
   const double new_bias_distance = bias_distance_ - current_gap;
   const double new_pos_upper = global_limit_.second + new_bias_distance;
 
@@ -88,16 +94,21 @@ bool carm_rack_pinion_gripper::loadKinematics(const Json::Value &kinematics) {
     pos_lower_ = kinematics["pos_lower"].asDouble();
     pos_upper_ = kinematics["pos_upper"].asDouble();
     gear_radius_ = kinematics["gear_radius"].asDouble();
+    if (std::fabs(gear_radius_) < 1e-9) {
+      std::cout << "[WARN] 无效 gear_radius，回退为 0.009955" << std::endl;
+      gear_radius_ = 0.009955;
+    }
     bias_theta_ = kinematics.get("bias_theta", 0.0).asDouble();
     bias_distance_ = kinematics.get("bias_distance", 0.0).asDouble();
-    global_limit_ = {kinematics["global_limit"][0].asDouble(),
-                     kinematics["global_limit"][1].asDouble()};
+    loadCommonParams(kinematics);
     kinematics_ = kinematics;
     printf("load rack pinion kine: pos_lower: %lf, pos_upper: %lf, "
            "gear_radius: %lf, "
-           "bias_theta: %lf, bias_distance: %lf, global_limit: [%lf, %lf] \n",
+           "bias_theta: %lf, bias_distance: %lf, global_limit: [%lf, %lf], "
+           "close_overtravel: [threshold=%lf, extra=%lf] \n",
            pos_lower_, pos_upper_, gear_radius_, bias_theta_, bias_distance_,
-           global_limit_.first, global_limit_.second);
+           global_limit_.first, global_limit_.second, close_threshold_ratio_,
+           close_overtravel_ratio_);
   } catch (const std::exception &e) {
     std::cerr << "[ERROR] 加载运动学参数时发生异常: " << e.what() << std::endl;
     std::cerr << "异常类型: " << typeid(e).name() << std::endl;
@@ -162,7 +173,9 @@ void carm_rack_pinion_gripper::update() {
     cur_gripper_tau_ = M1_->Get_tau();
     if (drag_mode) {
       dm_->control_mit(*M1_, 0, 0, 0, 0, 0);
-      gripper_pos_ = cur_gripper_pos_;
+      double gap, force;
+      gripper_forward(cur_gripper_pos_, 0.0, gap, force);
+      gripper_pos_ = gap;
       gripper_tau_ = 0.0;
     } else {
       double pos, tau;
@@ -172,15 +185,20 @@ void carm_rack_pinion_gripper::update() {
         pos += 2 * M_PI;
       // pos = wrap_position(pos);
 
-      uint16_t tau_int = fabs(tau) * tau_ratio_;
-      tau_int = std::min(tau_int, (uint16_t)10000);
+      const double fric_tau = computeMotorFriction(M1_->Get_Velocity());
+      const double total_tau = std::fabs(tau) + std::fabs(fric_tau);
+      const double tau_scaled = std::min(total_tau * tau_ratio_, 10000.0);
+      uint16_t tau_int = static_cast<uint16_t>(tau_scaled);
       dm_->control_pos_force(*M1_, pos, max_vel_, tau_int);
     }
   } else {
     dm_->refresh_motor_status(*M1_);
+    std::lock_guard<std::mutex> lock(data_mtx_);
     cur_gripper_pos_ = M1_->Get_Position();
     cur_gripper_tau_ = M1_->Get_tau();
-    gripper_pos_ = cur_gripper_pos_;
+    double gap, force;
+    gripper_forward(cur_gripper_pos_, 0.0, gap, force);
+    gripper_pos_ = gap;
     gripper_tau_ = 0.0;
   }
 }
@@ -197,17 +215,10 @@ bool carm_rack_pinion_gripper::set_drag(bool drag) {
 
 /*驱动夹爪*/
 void carm_rack_pinion_gripper::set_gripper(double pos, double tau) {
-  double cmd_pos, cmd_tau;
-  {
-    std::lock_guard<std::mutex> lock(data_mtx_);
-    cmd_pos = pos;
-    cmd_tau = tau;
-  }
-
-  gripper_pos_ =
-      std::max(std::min(cmd_pos, global_limit_.second + bias_distance_),
-               global_limit_.first);
-  gripper_tau_ = cmd_tau;
+  std::lock_guard<std::mutex> lock(data_mtx_);
+  gripper_pos_ = std::max(std::min(pos, global_limit_.second + bias_distance_),
+                          global_limit_.first);
+  gripper_tau_ = tau;
 }
 
 /*获取当前位置*/

@@ -5,11 +5,20 @@
  * 余弦公式
  * 已知三角形的三边 a, b, c , 计算边 c 对应的夹角 angle_c
  */
-double carm_gripper::compute_angle(double a, double b, double c) {
-  double cosine = (a * a + b * b - c * c) / (2.0 * a * b);
+double carm_gripper::compute_angle(double a, double b, double c) const {
+  const double denom = 2.0 * a * b;
+  if (std::fabs(denom) < 1e-12) return 0.0;
+  double cosine = (a * a + b * b - c * c) / denom;
   // 防止数值误差导致余弦值超出[-1, 1]范围
   cosine = std::max(std::min(cosine, 1.0), -1.0);
   return std::acos(cosine);
+}
+
+double carm_gripper::jacobian(double theta) const {
+  const double B = std::sin(theta) * gripper_radius_ - slider_offset_;
+  const double C =
+      std::sqrt(std::max(gripper_link_ * gripper_link_ - B * B, 1e-12));
+  return -2.0 * gripper_radius_ * (std::sin(theta) + B * std::cos(theta) / C);
 }
 
 void carm_gripper::gripper_inverse(const double &gap, const double &force,
@@ -25,10 +34,8 @@ void carm_gripper::gripper_inverse(const double &gap, const double &force,
 
   // 根据目标力和真实角度，用雅可比计算力矩
   // J = d(gap)/dθ
-  const double theta = actual_theta + bias_theta_;
-  const double B = std::sin(theta) * gripper_radius_ - slider_offset_;
-  const double C = std::sqrt(gripper_link_ * gripper_link_ - B * B);
-  const double J = -2.0 * gripper_radius_ * (std::sin(theta) + B * std::cos(theta) / C);
+  const double J = jacobian(actual_theta + bias_theta_);
+  angle = applyCloseOvertravel(gap, angle, J);
   tau = -force * J;
 }
 
@@ -36,25 +43,26 @@ void carm_gripper::gripper_forward(const double &angle, const double &tau,
                                    double &gap, double &force) {
   // 根据当前角度，计算当前位置
   double theta = angle + bias_theta_; // actual theta
-  double sinR = std::sin(theta) * gripper_radius_;
-  sinR -= slider_offset_;
-  double cosR = std::sqrt(gripper_link_ * gripper_link_ - sinR * sinR);
+  double sinR = std::sin(theta) * gripper_radius_ - slider_offset_;
+  double cosR =
+      std::sqrt(std::max(gripper_link_ * gripper_link_ - sinR * sinR, 1e-12));
   double hd = cosR + std::cos(theta) * gripper_radius_;
   double d = 2.0 * hd;
   gap = d + bias_distance_;
 
   // 根据当前角度和力矩，用雅可比计算实际夹持力：F = -τ/J
-  const double J = -2.0 * gripper_radius_ * (std::sin(theta) + sinR * std::cos(theta) / cosR);
-  force = -tau / J;
+  const double J =
+      -2.0 * gripper_radius_ * (std::sin(theta) + sinR * std::cos(theta) / cosR);
+  force = (std::fabs(J) > 1e-9) ? (-tau / J) : 0.0;
 }
 
 bool carm_gripper::gripper_mark_zero(const double &actual_theta) {
   // 当前电机角度对应的连杆几何位置，作为夹爪闭合零位。
   double theta = actual_theta + bias_theta_; // actual theta
-  double sinR = std::sin(theta) * gripper_radius_;
-  sinR -= slider_offset_;
-  double hd = std::sqrt(gripper_link_ * gripper_link_ - sinR * sinR) +
-              std::cos(theta) * gripper_radius_;
+  double sinR = std::sin(theta) * gripper_radius_ - slider_offset_;
+  double hd =
+      std::sqrt(std::max(gripper_link_ * gripper_link_ - sinR * sinR, 1e-12)) +
+      std::cos(theta) * gripper_radius_;
   double new_bias_distance = -2.0 * hd;
   double new_pos_upper = global_limit_.second + new_bias_distance;
 
@@ -116,15 +124,16 @@ bool carm_gripper::loadKinematics(const Json::Value &kinematics) {
     slider_offset_ = kinematics["slider_offset"].asDouble();
     bias_theta_ = kinematics["bias_theta"].asDouble();
     bias_distance_ = kinematics["bias_distance"].asDouble();
-    global_limit_ = {kinematics["global_limit"][0].asDouble(),
-                     kinematics["global_limit"][1].asDouble()};
+    loadCommonParams(kinematics);
     kinematics_ = kinematics;
     printf("load tool kine: pos_lower: %lf, pos_upper: %lf, gripper_radius: "
            "%lf, gripper_link: %lf, slider_offset: %lf, "
-           "bias_theta: %lf, bias_distance: %lf, global_limit: [%lf, %lf] \n",
+           "bias_theta: %lf, bias_distance: %lf, global_limit: [%lf, %lf], "
+           "close_overtravel: [threshold=%lf, extra=%lf] \n",
            pos_lower_, pos_upper_, gripper_radius_, gripper_link_,
            slider_offset_, bias_theta_, bias_distance_, global_limit_.first,
-           global_limit_.second);
+           global_limit_.second, close_threshold_ratio_,
+           close_overtravel_ratio_);
   } catch (const std::exception &e) {
     // 捕获所有标准异常
     std::cerr << "[ERROR] 加载运动学参数时发生异常: " << e.what() << std::endl;
@@ -184,20 +193,27 @@ void carm_gripper::update() {
     cur_gripper_tau_ = M1_->Get_tau();
     if (drag_mode) {
       dm_->control_mit(*M1_, 0, 0, 0, 0, 0);
-      gripper_pos_ = cur_gripper_pos_;
+      double gap, force;
+      gripper_forward(cur_gripper_pos_, 0.0, gap, force);
+      gripper_pos_ = gap;
       gripper_tau_ = 0.0;
     } else {
-      double gap, tau, pos, force;
+      double pos, tau;
       gripper_inverse(gripper_pos_, gripper_tau_, cur_gripper_pos_, pos, tau);
-      uint16_t tau_int = fabs(tau) * tau_ratio_;
-      tau_int = std::min(tau_int, (uint16_t)10000);
+      const double fric_tau = computeMotorFriction(M1_->Get_Velocity());
+      const double total_tau = std::fabs(tau) + std::fabs(fric_tau);
+      const double tau_scaled = std::min(total_tau * tau_ratio_, 10000.0);
+      uint16_t tau_int = static_cast<uint16_t>(tau_scaled);
       dm_->control_pos_force(*M1_, pos, max_vel_, tau_int);
     }
   } else {
     dm_->refresh_motor_status(*M1_);
+    std::lock_guard<std::mutex> lock(data_mtx_);
     cur_gripper_pos_ = M1_->Get_Position();
     cur_gripper_tau_ = M1_->Get_tau();
-    gripper_pos_ = cur_gripper_pos_;
+    double gap, force;
+    gripper_forward(cur_gripper_pos_, 0.0, gap, force);
+    gripper_pos_ = gap;
     gripper_tau_ = 0.0;
   }
 }
@@ -214,17 +230,10 @@ bool carm_gripper::set_drag(bool drag) {
 
 /*驱动夹爪*/
 void carm_gripper::set_gripper(double pos, double tau) {
-  double cmd_pos, cmd_tau;
-  {
-    std::lock_guard<std::mutex> lock(data_mtx_);
-    cmd_pos = pos;
-    cmd_tau = tau;
-  }
-
-  gripper_pos_ =
-      std::max(std::min(cmd_pos, global_limit_.second + bias_distance_),
-               global_limit_.first);
-  gripper_tau_ = cmd_tau;
+  std::lock_guard<std::mutex> lock(data_mtx_);
+  gripper_pos_ = std::max(std::min(pos, global_limit_.second + bias_distance_),
+                          global_limit_.first);
+  gripper_tau_ = tau;
 }
 
 /*获取当前位置*/

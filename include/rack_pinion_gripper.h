@@ -1,8 +1,6 @@
 #pragma once
 
-#include "damiao.h"
-
-#include <jsoncpp/json/json.h>
+#include "carm_tool.h"
 
 #include <memory>
 #include <mutex>
@@ -22,7 +20,7 @@
  * 注意: gear_radius 为小齿轮啮合半径(m)，对于双颚对称结构两个颚片相对运动，
  * 故开口距离随电机角度的变化率(雅可比 J = d(gap)/dθ) 恒为 2 * gear_radius。
  */
-class carm_rack_pinion_gripper {
+class carm_rack_pinion_gripper : public carm_gripper_base {
 private:
   std::shared_ptr<damiao::Motor> M1_;
   std::shared_ptr<SerialPort> serial_;
@@ -48,9 +46,6 @@ private:
   // 待标定量: 夹爪开口距离零位偏移( 单位: 米 )
   double bias_distance_ = 0.0;
 
-  // 常量: 夹爪开口距离范围( 单位: 米 )
-  std::pair<double, double> global_limit_ = {0.0, 0.1};
-
   // cmd
   bool drag_mode = false;
   std::mutex data_mtx_;
@@ -74,6 +69,8 @@ private:
 
   // 将连续多圈位置换算为单圈 [-π, π] 下发值
   double wrap_position(double pos);
+
+  double jacobian() const;
 
   void gripper_inverse(const double &gap, const double &force, double &angle,
                        double &tau);

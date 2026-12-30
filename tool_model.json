@@ -1,27 +1,55 @@
 {
     // 单边鳄式夹爪
     "crocodile_kinematics": {
-        "bias_distance": -0.002710350036621012,
+        "bias_angle": -0.002710350036621012,
         "bias_theta": -1.533,
-        "gear_radius": -0.5,
+        "close_overtravel_ratio": 0.05,
+        "close_threshold_ratio": 0.02,
+        "gear_ratio": -1.0,
         "global_limit": [
             0,
             1.533
         ],
+        "gripper_friction_params": [
+            0.0723,
+            0.08,
+            0.001,
+            0.1,
+            0.0007,
+            0.2141,
+            0.2585,
+            0.1,
+            0.9435,
+            0.0292
+        ],
+        "moving_jaws": 1,
         "pos_lower": 0,
         "pos_upper": 1.5302896499633791
     },
-    // 单边鳄式夹爪
+    // 双边鳄式夹爪
     "dual_crocodile_kinematics": {
-        "bias_distance": -0.0060905090332030731,
+        "bias_angle": -0.0060905090332030731,
         "bias_theta": -0.8833,
-        "close_backlash_extra_ratio": 0.05,
-        "close_backlash_threshold_ratio": 0.02,
-        "gear_radius": -1,
+        "close_overtravel_ratio": 0.05,
+        "close_threshold_ratio": 0.02,
+        "gear_ratio": -1.0,
         "global_limit": [
             0,
             1.7665999999999999
         ],
+        "gripper_friction_params": [
+            0.0723,
+            0.08,
+            0.001,
+            0.1,
+            0.0007,
+            0.2141,
+            0.2585,
+            0.1,
+            0.9435,
+            0.0292
+        ],
+        "moving_jaws": 2,
         "pos_lower": 0,
         "pos_upper": 1.7605094909667969
     },
@@ -29,9 +57,23 @@
     "gripper_kinematics": {
         "bias_distance": -0.026680420067519136,
         "bias_theta": 0.65519659,
+        "close_overtravel_ratio": 0.05,
+        "close_threshold_ratio": 0.02,
         "global_limit": [
             0,
             0.099
+        ],
+        "gripper_friction_params": [
+            0.0723,
+            0.08,
+            0.001,
+            0.1,
+            0.0007,
+            0.2141,
+            0.2585,
+            0.1,
+            0.9435,
+            0.0292
         ],
         "gripper_link": 0.032,
         "gripper_radius": 0.0212,
@@ -43,9 +85,23 @@
     "handle_kinematics": {
         "bias_distance": -0.035732980832522271,
         "bias_theta": 0.8084365,
+        "close_overtravel_ratio": 0.05,
+        "close_threshold_ratio": 0.02,
         "global_limit": [
             0,
             0.091
+        ],
+        "gripper_friction_params": [
+            0.0723,
+            0.08,
+            0.001,
+            0.1,
+            0.0007,
+            0.2141,
+            0.2585,
+            0.1,
+            0.9435,
+            0.0292
         ],
         "gripper_link": 0.02289,
         "gripper_radius": 0.035,
@@ -57,10 +113,24 @@
     "rack_pinion_kinematics": {
         "bias_distance": -0.00077433574183960322,
         "bias_theta": 4.990273,
+        "close_overtravel_ratio": 0.05,
+        "close_threshold_ratio": 0.02,
         "gear_radius": 0.00995,
         "global_limit": [
             0,
             0.10030774869950256
+        ],
+        "gripper_friction_params": [
+            0.0723,
+            0.08,
+            0.001,
+            0.1,
+            0.0007,
+            0.2141,
+            0.2585,
+            0.1,
+            0.9435,
+            0.0292
         ],
         "pos_lower": 0,
         "pos_upper": 0.099533412957662951

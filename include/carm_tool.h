@@ -1,5 +1,8 @@
+#pragma once
+
 #include "damiao.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring> // 添加这个头文件用于strcmp
@@ -9,8 +12,78 @@
 #include <mutex>
 #include <signal.h>
 #include <unistd.h>
+#include <utility>
 
-class carm_gripper {
+// 夹爪公共基类（与 arm_control::kine::CarmAbstractTool 架构对齐）：
+// 统一管理总行程 global_limit_、闭合预压 applyCloseOvertravel() 与电机端摩擦补偿 computeMotorFriction()
+class carm_gripper_base {
+protected:
+  std::pair<double, double> global_limit_ = {0.0, 0.1};
+  double close_threshold_ratio_ = 0.02;
+  double close_overtravel_ratio_ = 0.05;
+  std::array<double, 10> friction_param_{};
+
+  void loadCommonParams(const Json::Value &kinematics) {
+    if (kinematics.isMember("global_limit") &&
+        kinematics["global_limit"].size() >= 2) {
+      global_limit_ = {kinematics["global_limit"][0].asDouble(),
+                       kinematics["global_limit"][1].asDouble()};
+    }
+    close_threshold_ratio_ = std::max(
+        0.0,
+        kinematics.isMember("close_threshold_ratio")
+            ? kinematics["close_threshold_ratio"].asDouble()
+            : kinematics.get("close_backlash_threshold_ratio", 0.02)
+                  .asDouble());
+    close_overtravel_ratio_ = std::max(
+        0.0,
+        kinematics.isMember("close_overtravel_ratio")
+            ? kinematics["close_overtravel_ratio"].asDouble()
+            : kinematics.get("close_backlash_extra_ratio", 0.05).asDouble());
+
+    friction_param_.fill(0.0);
+    if (kinematics.isMember("gripper_friction_params") &&
+        kinematics["gripper_friction_params"].isArray()) {
+      const auto &params = kinematics["gripper_friction_params"];
+      for (Json::ArrayIndex i = 0;
+           i < params.size() && i < friction_param_.size(); ++i) {
+        friction_param_[i] = params[i].asDouble();
+      }
+    }
+  }
+
+  // 闭合预压：当目标开合量 <= global_limit 起始 + close_threshold_ratio_ * 总行程 时，
+  // 电机目标向闭合方向额外压入 close_overtravel_ratio_ * 总行程 对应的电机转角
+  double applyCloseOvertravel(double cpos, double motor_angle, double J) const {
+    const double stroke = global_limit_.second - global_limit_.first;
+    if (stroke > 0.0 && close_overtravel_ratio_ > 0.0 && std::fabs(J) > 1e-9 &&
+        cpos <= global_limit_.first + close_threshold_ratio_ * stroke) {
+      return motor_angle - (close_overtravel_ratio_ * stroke) / J;
+    }
+    return motor_angle;
+  }
+
+  // 电机端摩擦补偿（Stribeck + 黏滞多项式模型，输入为模组角速度 rad/s）
+  double computeMotorFriction(double motor_vel) const {
+    constexpr double vel_threshold = 0.008;
+    if (std::fabs(motor_vel) < vel_threshold) motor_vel = 0.0;
+    const double fric_coulomb = friction_param_[0];
+    const double fric_static = friction_param_[1];
+    const double fric_viscous = friction_param_[5];
+    const double exp_term =
+        (std::fabs(friction_param_[2]) > 1e-9)
+            ? std::exp(-std::pow(std::fabs(motor_vel / friction_param_[2]),
+                                 friction_param_[3]))
+            : 0.0;
+    return ((motor_vel >= 0.0) ? 1.0 : -1.0) *
+               (fric_coulomb + (fric_static - fric_coulomb) * exp_term) +
+           friction_param_[4] + fric_viscous * motor_vel -
+           friction_param_[6] * std::fabs(motor_vel) * motor_vel +
+           friction_param_[7] * std::pow(motor_vel, 3);
+  }
+};
+
+class carm_gripper : public carm_gripper_base {
 private:
   std::shared_ptr<damiao::Motor> M1_;
   std::shared_ptr<SerialPort> serial_;
@@ -43,9 +116,6 @@ private:
   // 默认闭合为0点，闭合的时候连接点之间的距离
   double bias_distance_ = -0.023;
 
-  // 常量: 夹爪滑动距离范围( 单位: 米 )
-  std::pair<double, double> global_limit_ = {0.0, 0.1};
-
   // cmd
   bool drag_mode = false;
   std::mutex data_mtx_;
@@ -58,7 +128,8 @@ private:
   double cur_gripper_tau_ = 0;
   int8_t gripper_status;
 
-  double compute_angle(double a, double b, double c);
+  double compute_angle(double a, double b, double c) const;
+  double jacobian(double theta) const;
 
   void gripper_inverse(const double &gap, const double &force,
                        const double &actual_theta, double &angle, double &tau);

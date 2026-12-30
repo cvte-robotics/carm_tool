@@ -6,42 +6,49 @@
 #include <typeinfo>
 #include <unistd.h>
 
+double carm_crocodile_gripper::jacobian() const {
+  return static_cast<double>(moving_jaws_) / gear_ratio_;
+}
+
 void carm_crocodile_gripper::gripper_inverse(const double &angle,
                                              const double &force,
                                              double &motor_angle,
                                              double &motor_tau) {
-  // 根据目标开合角度，计算目标电机角度
-  motor_angle = (angle - bias_distance_) / (2 * gear_radius_) - bias_theta_;
+  const double J = jacobian();
+  // 根据目标开合角度，计算目标电机角度，并叠加闭合预压
+  motor_angle =
+      applyCloseOvertravel(angle, (angle - bias_angle_) / J - bias_theta_, J);
 
-  // 根据目标夹持力，计算目标电机力矩
-  motor_tau = force * (2 * gear_radius_);
+  // 虚功原理：tau_m = -T_clamp * J（闭合夹持 force > 0，J < 0 时 motor_tau > 0）
+  motor_tau = -force * J;
 }
 
 void carm_crocodile_gripper::gripper_forward(const double &motor_angle,
                                              const double &motor_tau,
                                              double &angle, double &force) {
+  const double J = jacobian();
   // 根据当前电机角度，计算当前开合角度
-  angle = (motor_angle + bias_theta_) * (2 * gear_radius_) + bias_distance_;
+  angle = (motor_angle + bias_theta_) * J + bias_angle_;
 
-  // 根据当前电机力矩，计算当前夹持力
-  force = motor_tau / (2 * gear_radius_);
+  // 根据当前电机力矩，计算当前夹持力矩：T_clamp = -tau_m / J
+  force = -motor_tau / J;
 }
 
 bool carm_crocodile_gripper::gripper_mark_zero(const double &actual_theta) {
   // 将当前电机角度对应的开合角度标定为闭合零位。
-  const double current_angle =
-      (actual_theta + bias_theta_) * (2 * gear_radius_) + bias_distance_;
-  const double new_bias_distance = bias_distance_ - current_angle;
-  const double new_pos_upper = global_limit_.second + new_bias_distance;
+  const double J = jacobian();
+  const double current_angle = (actual_theta + bias_theta_) * J + bias_angle_;
+  const double new_bias_angle = bias_angle_ - current_angle;
+  const double new_pos_upper = global_limit_.second + new_bias_angle;
 
   // 先校验新位置上限是否合法，再写入，避免标定出非法零位参数。
   if (new_pos_upper > pos_lower_) {
-    bias_distance_ = new_bias_distance;
+    bias_angle_ = new_bias_angle;
     pos_upper_ = new_pos_upper;
-    kinematics_["bias_distance"] = bias_distance_;
+    kinematics_["bias_angle"] = bias_angle_;
     kinematics_["pos_upper"] = pos_upper_;
-    printf("mark_zero success, new_bias_distance: %lf, new_limit: %lf\n",
-           bias_distance_, new_pos_upper);
+    printf("mark_zero success, new_bias_angle: %lf, new_limit: %lf\n",
+           bias_angle_, new_pos_upper);
     return true;
   } else {
     printf("mark_zero failed, new_limit <= limit_lower, new_limit: %lf, "
@@ -87,23 +94,29 @@ bool carm_crocodile_gripper::loadKinematics(const Json::Value &kinematics) {
 
     pos_lower_ = kinematics["pos_lower"].asDouble();
     pos_upper_ = kinematics["pos_upper"].asDouble();
-    gear_radius_ = kinematics["gear_radius"].asDouble();
+    gear_ratio_ = kinematics.get("gear_ratio", -1.0).asDouble();
+    if (std::fabs(gear_ratio_) < 1e-9) {
+      std::cout << "[WARN] 无效 gear_ratio，回退为 -1.0" << std::endl;
+      gear_ratio_ = -1.0;
+    }
+    moving_jaws_ = kinematics.get("moving_jaws", 1).asInt();
+    if (moving_jaws_ < 1) {
+      std::cout << "[WARN] 无效 moving_jaws，回退为 1" << std::endl;
+      moving_jaws_ = 1;
+    }
     bias_theta_ = kinematics.get("bias_theta", 0.0).asDouble();
-    bias_distance_ = kinematics.get("bias_distance", 0.0).asDouble();
-    close_backlash_threshold_ratio_ =
-        kinematics.get("close_backlash_threshold_ratio", 0.0).asDouble();
-    close_backlash_extra_ratio_ =
-        kinematics.get("close_backlash_extra_ratio", 0.0).asDouble();
-    global_limit_ = {kinematics["global_limit"][0].asDouble(),
-                     kinematics["global_limit"][1].asDouble()};
+    bias_angle_ = kinematics.isMember("bias_angle")
+                      ? kinematics["bias_angle"].asDouble()
+                      : kinematics.get("bias_distance", 0.0).asDouble();
+    loadCommonParams(kinematics);
     kinematics_ = kinematics;
     printf("load crocodile kine: pos_lower: %lf, pos_upper: %lf, "
-           "gear_radius: %lf, "
-           "bias_theta: %lf, bias_distance: %lf, global_limit: [%lf, %lf], "
-           "close_backlash: [threshold=%lf, extra=%lf] \n",
-           pos_lower_, pos_upper_, gear_radius_, bias_theta_, bias_distance_,
-           global_limit_.first, global_limit_.second,
-           close_backlash_threshold_ratio_, close_backlash_extra_ratio_);
+           "gear_ratio: %lf, moving_jaws: %d, J: %lf, "
+           "bias_theta: %lf, bias_angle: %lf, global_limit: [%lf, %lf], "
+           "close_overtravel: [threshold=%lf, extra=%lf] \n",
+           pos_lower_, pos_upper_, gear_ratio_, moving_jaws_, jacobian(),
+           bias_theta_, bias_angle_, global_limit_.first, global_limit_.second,
+           close_threshold_ratio_, close_overtravel_ratio_);
   } catch (const std::exception &e) {
     std::cerr << "[ERROR] 加载运动学参数时发生异常: " << e.what() << std::endl;
     std::cerr << "异常类型: " << typeid(e).name() << std::endl;
@@ -170,8 +183,10 @@ void carm_crocodile_gripper::update() {
       double motor_angle, motor_tau;
       gripper_inverse(gripper_angle_, gripper_tau_, motor_angle, motor_tau);
 
-      uint16_t tau_int = fabs(motor_tau) * tau_ratio_;
-      tau_int = std::min(tau_int, (uint16_t)10000);
+      const double fric_tau = computeMotorFriction(M1_->Get_Velocity());
+      const double total_tau = std::fabs(motor_tau) + std::fabs(fric_tau);
+      const double tau_scaled = std::min(total_tau * tau_ratio_, 10000.0);
+      uint16_t tau_int = static_cast<uint16_t>(tau_scaled);
       dm_->control_pos_force(*M1_, motor_angle, max_vel_, tau_int);
     }
   } else {
@@ -199,17 +214,9 @@ bool carm_crocodile_gripper::set_drag(bool drag) {
 void carm_crocodile_gripper::set_gripper(double angle, double tau) {
   std::lock_guard<std::mutex> lock(data_mtx_);
   const double lower = global_limit_.first;
-  const double upper = global_limit_.second + bias_distance_;
-  const double range = upper - lower;
+  const double upper = global_limit_.second + bias_angle_;
 
-  double target_angle = std::max(std::min(angle, upper), lower);
-  if (range > 0.0 && close_backlash_threshold_ratio_ > 0.0 &&
-      close_backlash_extra_ratio_ > 0.0 &&
-      target_angle <= lower + close_backlash_threshold_ratio_ * range) {
-    target_angle -= close_backlash_extra_ratio_ * range;
-  }
-
-  gripper_angle_ = target_angle;
+  gripper_angle_ = std::max(std::min(angle, upper), lower);
   gripper_tau_ = tau;
 }
 
